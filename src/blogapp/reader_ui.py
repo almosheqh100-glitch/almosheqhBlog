@@ -2,13 +2,14 @@
 import asyncio
 import html
 from functools import partial
+import re
 import toga
 from toga.style import Pack
 from toga.style.pack import COLUMN, ROW
 from .library import Library
 from .reading import reader_document, download_article, offline_description
 from .presentation import post_label
-from .wordpress_api import fetch_all_posts
+from .wordpress_api import WordPressAPIError, fetch_all_posts, fetch_post
 from .views import most_viewed
 from . import mobile
 from .updates import CURRENT_VERSION
@@ -23,6 +24,8 @@ class ReaderFeatures:
         self._library_section = None
         self._saving_offline = set()
         self._notifications_view = None
+        self._notification_request = 0
+        self._notification_focus_article = None
         for command in self.commands:
             if getattr(command,'id',None) == toga.Command.ABOUT:
                 command.text = 'حول التطبيق'
@@ -128,8 +131,10 @@ class ReaderFeatures:
         self._offline_document=self.library.read_offline(post)
         self.library.mark_reading(post)
         self._reader_webview=toga.WebView(on_webview_load=self.reader_loaded,style=Pack(flex=1))
+        back_label = ('الرجوع إلى سجل الإشعارات' if self._before_reader is self._notifications_view
+                      else 'الرجوع إلى قائمة المقالات')
         self._detail_view=toga.Box(children=[
-            toga.Button('الرجوع إلى قائمة المقالات',on_press=self.return_to_posts,style=Pack(height=48,margin=8)),
+            toga.Button(back_label,on_press=self.return_to_posts,style=Pack(height=48,margin=8)),
             self._reader_webview,
             toga.Button('خيارات المقال: المفضلة والتنزيل وإعدادات القراءة',on_press=self.show_reader_options,style=Pack(height=54,margin=4)),
             toga.Button('مشاركة المقال',on_press=self.show_share,style=Pack(height=48,margin=4)),
@@ -144,9 +149,11 @@ class ReaderFeatures:
         self.set_status(offline_description(self._offline_document) if self._offline_document else 'جارٍ فتح المقال...')
 
     async def reader_loaded(self, webview, **kwargs):
-        if webview is not self._reader_webview:return
+        if not self._reader_post or webview is not self._reader_webview:return
+        generation = self._reader_generation
         position=self.library.position(self._reader_post)
         await webview.evaluate_javascript(f'window.scrollTo(0,Math.max(0,document.documentElement.scrollHeight-window.innerHeight)*{position});')
+        if generation != self._reader_generation: return
         self._reader_ready=True
         self.set_status('اكتمل تحميل المقال. '+(offline_description(self._offline_document) if self._offline_document else ''))
 
@@ -176,9 +183,14 @@ class ReaderFeatures:
         self.body.clear();self.body.add(self._before_reader)
         self._showing_home=self._before_reader_home
         self._detail_view=None
-        self.set_status('تم الرجوع إلى القائمة.')
+        if self.body.children[0] is self._notifications_view:
+            self.render_notifications(focus_article=self._notification_focus_article)
+        else:
+            self.set_status('تم الرجوع إلى القائمة.')
+        focus = self._return_focus
         await asyncio.sleep(.2)
-        mobile.focus(self._return_focus)
+        if generation + 1 == self._reader_generation:
+            mobile.focus(focus)
 
     def show_reader_options(self, widget=None, **kwargs):
         self.show_auxiliary('خيارات المقال',[
@@ -260,7 +272,7 @@ class ReaderFeatures:
         self._notification_filter=selected
         self.render_notifications()
 
-    def render_notifications(self):
+    def render_notifications(self, focus_article=None):
         from . import notifications
         from datetime import datetime
         items=notifications.history()
@@ -272,22 +284,65 @@ class ReaderFeatures:
         box.add(toga.Button('تحديد جميع الإشعارات كمقروءة',on_press=self.mark_notifications_read,enabled=bool(unread),style=Pack(height=50,margin=4)))
         box.add(toga.Button('تحديث سجل الإشعارات',on_press=lambda widget:self.render_notifications(),style=Pack(height=48,margin=4)))
         visible=[item for item in items if self._notification_filter=='all' or item['read']==(self._notification_filter=='read')]
+        focus = None
         for item in visible:
             label=('مقروء — ' if item['read'] else 'غير مقروء — ')+item['title']
-            box.add(toga.Button(label,on_press=partial(self.open_saved_notification,item['id']),style=Pack(height=76,margin=4)))
+            row = toga.Button(label,on_press=partial(self.open_saved_notification,item['id']),style=Pack(height=76,margin=4))
+            box.add(row)
+            if item['id'] == focus_article:
+                focus = row
             box.add(toga.Label(datetime.fromtimestamp(item['received']/1000).strftime('%Y-%m-%d %H:%M'),style=Pack(margin=4)))
         if not visible:box.add(toga.Label('لا توجد إشعارات في هذا القسم.',style=Pack(margin=8)))
-        box.add(toga.Label('يُحفظ آخر 200 إشعار مستلم بعد هذا التحديث على هاتفك. فتح الإشعار ينقلك إلى المقال في المتصفح ويحدده كمقروء.',style=Pack(margin=8)))
+        box.add(toga.Label('يُحفظ آخر 200 إشعار مستلم بعد هذا التحديث على هاتفك. فتح الإشعار يعرض المقال داخل التطبيق ويحدد الإشعار كمقروء.',style=Pack(margin=8)))
         self.body.clear()
-        self._notifications_view=toga.Box(children=[toga.Button('العودة إلى الرئيسية',on_press=self.show_home,style=Pack(height=48,margin=8)),toga.ScrollContainer(content=box,horizontal=False,style=Pack(flex=1))],style=Pack(direction=COLUMN,flex=1))
+        back = toga.Button('العودة إلى الرئيسية',on_press=self.show_home,style=Pack(height=48,margin=8))
+        self._notifications_view=toga.Box(children=[back,toga.ScrollContainer(content=box,horizontal=False,style=Pack(flex=1))],style=Pack(direction=COLUMN,flex=1))
         self.body.add(self._notifications_view)
         self.set_status('تم عرض سجل الإشعارات. غير المقروءة: '+str(unread))
+        if focus_article is not None:
+            self._return_focus = focus or back
 
-    def open_saved_notification(self, article_id, widget=None, **kwargs):
+    def open_pending_notification(self):
         from . import notifications
-        opened=notifications.open_notification(article_id)
-        self.render_notifications()
-        self.set_status('تم فتح المقال في المتصفح وتحديد الإشعار كمقروء.' if opened else 'تعذر فتح المتصفح؛ بقي الإشعار غير مقروء.')
+        article_id = notifications.take_pending_article()
+        if article_id:
+            self.loop.create_task(self.open_saved_notification(article_id, from_system=True))
+
+    async def open_saved_notification(self, article_id, widget=None, *, from_system=False, **kwargs):
+        from . import notifications
+        article_id = str(article_id)
+        if not re.fullmatch(r'[0-9]{1,10}', article_id) or int(article_id) == 0:
+            return
+        self._notification_request += 1
+        request = self._notification_request
+        previous_view = self.body.children[0]
+        generation = self._reader_generation
+
+        def still_current():
+            return (request == self._notification_request and generation == self._reader_generation
+                    and self.body.children[0] is previous_view)
+
+        self.set_status('جارٍ تحميل المقال من الإشعار...')
+        try:
+            post = self.library.data['posts'].get(article_id)
+            if not post or not self.library.read_offline(post):
+                post = await asyncio.to_thread(fetch_post, int(article_id))
+        except WordPressAPIError:
+            if still_current():
+                self.set_status('تعذر تحميل المقال؛ تحقق من الإنترنت وحاول من سجل الإشعارات.')
+            return
+        if not still_current():
+            return
+        if from_system:
+            await self.capture_position()
+            if not still_current():
+                return
+            self._update_view = None
+            if previous_view is not self._notifications_view:
+                self.show_notifications()
+        self._notification_focus_article = article_id
+        self.open_post_detail(post, widget)
+        notifications.mark_read(article_id)
 
     def mark_notifications_read(self, widget=None, **kwargs):
         from . import notifications

@@ -62,25 +62,35 @@ def fetch_posts(
         params["page_handle"] = page_handle
 
     data = _get("/posts/", params=params)
-    posts = []
-    for p in data.get("posts", []):
-        posts.append(
-            {
-                "id": p.get("ID"),
-                "title": p.get("title", "بدون عنوان"),
-                "date": p.get("date", ""),
-                "excerpt": p.get("excerpt", ""),
-                "content": p.get("content", ""),
-                "url": p.get("URL", ""),
-                "categories": list(p.get("categories", {}).keys()),
-                "featured_image": p.get("featured_image", ""),
-            }
-        )
+    posts = [_post(p) for p in data.get("posts", [])]
     return {
         "posts": posts,
         "next_page_handle": data.get("meta", {}).get("next_page"),
         "found": data.get("found", len(posts)),
     }
+
+
+def _post(data: dict) -> dict:
+    return {
+        "id": data.get("ID"),
+        "title": data.get("title", "بدون عنوان"),
+        "date": data.get("date", ""),
+        "excerpt": data.get("excerpt", ""),
+        "content": data.get("content", ""),
+        "url": data.get("URL", ""),
+        "categories": list(data.get("categories", {}).keys()),
+        "featured_image": data.get("featured_image", ""),
+    }
+
+
+def fetch_post(article_id: int) -> dict:
+    """Load one published article from the same WordPress site as the list."""
+    if type(article_id) is not int or not 0 < article_id < 10**10:
+        raise WordPressAPIError("رقم المقال غير صالح.")
+    data = _get(f"/posts/{article_id}")
+    if not isinstance(data, dict) or data.get("ID") != article_id or data.get("status") != "publish":
+        raise WordPressAPIError("المقال غير متاح.")
+    return _post(data)
 
 
 def fetch_latest_post_id() -> int | None:

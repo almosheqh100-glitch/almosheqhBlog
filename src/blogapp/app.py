@@ -81,6 +81,7 @@ class BlogApp(ReaderFeatures, toga.App):
         self.loop.create_task(self.load_categories())
         self.loop.create_task(self.watch_for_new_posts())
         self.loop.create_task(self.check_updates())
+        self.open_pending_notification()
 
     def set_status(self, text):
         self.status_input.value = text
@@ -237,6 +238,7 @@ class BlogApp(ReaderFeatures, toga.App):
     def on_foreground(self, window, **kwargs):
         if self.body.children and self.body.children[0] is getattr(self,'_notifications_view',None):
             self.render_notifications()
+        self.open_pending_notification()
         self.loop.create_task(self.check_updates())
 
     async def check_updates_manually(self, widget=None, **kwargs):
