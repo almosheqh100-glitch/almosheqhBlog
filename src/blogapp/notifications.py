@@ -12,12 +12,20 @@ def history():
     except ImportError:
         return []
 
-def open_notification(article_id):
+def take_pending_article():
     try:
-        store,context=_history()
-        return bool(store.open(context,str(article_id)))
+        store, context = _history()
+        article_id = store.takePendingArticle(context)
+        return str(article_id) if article_id is not None else None
     except ImportError:
-        return False
+        return None
+
+def mark_read(article_id):
+    try:
+        store, context = _history()
+        store.markRead(context, str(article_id))
+    except ImportError:
+        pass
 
 def mark_all_read():
     try:

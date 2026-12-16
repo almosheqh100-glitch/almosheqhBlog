@@ -1,8 +1,6 @@
 package com.abdualrhmanalmosheqh.blogapp;
 
 import android.content.Context;
-import android.content.Intent;
-import android.net.Uri;
 import android.app.NotificationManager;
 import org.json.JSONArray;
 import org.json.JSONObject;
@@ -39,22 +37,23 @@ public final class NotificationHistory {
             save(context,items);
         } catch(Exception ignored) { }
     }
-    public static synchronized boolean open(Context context,String id) {
-        try {
-            JSONArray items=load(context);
-            for(int i=0;i<items.length();i++) {
-                JSONObject item=items.getJSONObject(i);
-                if(!id.equals(item.optString("id"))) continue;
-                Uri uri=Uri.parse(item.getString("url"));
-                if(!"https".equals(uri.getScheme()) || !"abdualrhmanalmosheqh.com".equals(uri.getHost())) return false;
-                Intent browser=new Intent(Intent.ACTION_VIEW,uri);
-                browser.addCategory(Intent.CATEGORY_BROWSABLE);
-                browser.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
-                context.startActivity(browser);
-                markRead(context,id);
-                return true;
+    // Only the non-exported notification activity writes this handoff.
+    public static synchronized boolean queueOpen(Context context, String id) {
+        if (id == null || !id.matches("[0-9]{1,10}")) return false;
+        JSONArray items = load(context);
+        for (int i = 0; i < items.length(); i++) {
+            JSONObject item = items.optJSONObject(i);
+            if (item != null && id.equals(item.optString("id"))) {
+                return context.getSharedPreferences("notification_history", 0).edit()
+                    .putString("pending_article", id).commit();
             }
-        } catch(Exception ignored) { }
+        }
         return false;
+    }
+
+    public static synchronized String takePendingArticle(Context context) {
+        android.content.SharedPreferences store = context.getSharedPreferences("notification_history", 0);
+        String id = store.getString("pending_article", null);
+        return id != null && store.edit().remove("pending_article").commit() ? id : null;
     }
 }
