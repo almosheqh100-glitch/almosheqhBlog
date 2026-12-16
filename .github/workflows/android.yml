@@ -34,12 +34,87 @@ jobs:
         run: python scripts/install_android.py
       - name: Build Android
         run: briefcase build android --no-input
-      - name: Package release APK for local signing
+      - name: Package unsigned APK
         run: briefcase package android -p apk --no-input
-      - name: Upload APK
-        uses: actions/upload-artifact@v4
+      - name: Upload unsigned APK
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         with:
           name: almosheqhBlog-release-unsigned
           path: dist/*.apk
+          if-no-files-found: error
+          retention-days: 30
+
+  sign:
+    if: github.ref == 'refs/heads/main'
+    needs: build
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    environment: android-release-signing
+    steps:
+      - name: Download this run's unsigned APK
+        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
+        with:
+          name: almosheqhBlog-release-unsigned
+          path: unsigned
+      - name: Get verified Android build tools
+        shell: bash
+        run: |
+          curl --fail --silent --show-error --location --retry 2 --max-time 120 \
+            https://dl.google.com/android/repository/build-tools_r36_linux.zip \
+            -o "$RUNNER_TEMP/android-build-tools.zip"
+          printf '%s  %s\n' '5d9ac77fb6ff43d9da518a337b4fcf8f9097113df531d99ccefe80ef7ce8250b' \
+            "$RUNNER_TEMP/android-build-tools.zip" | sha256sum --check --status
+          unzip -q "$RUNNER_TEMP/android-build-tools.zip" -d "$RUNNER_TEMP/android-tools"
+      - name: Align, sign and verify the release
+        shell: bash
+        env:
+          ANDROID_KEYSTORE_B64: ${{ secrets.ANDROID_KEYSTORE_B64 }}
+          ANDROID_KEYSTORE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
+          EXPECTED_SIGNER_SHA256: 'cf288eb12f9a464497568c9da96e17b53f0f2664114eb6c3b465064ce4baaa91'
+        run: |
+          : "${ANDROID_KEYSTORE_B64:?Signing keystore not set}"
+          : "${ANDROID_KEYSTORE_PASSWORD:?Signing password not set}"
+          umask 077
+          key_dir=$(mktemp -d "$RUNNER_TEMP/android-key.XXXXXX")
+          trap 'rm -rf -- "$key_dir"' EXIT
+          printf '%s' "$ANDROID_KEYSTORE_B64" | base64 --decode > "$key_dir/release.p12"
+          unset ANDROID_KEYSTORE_B64
+          shopt -s nullglob
+          apks=(unsigned/*.apk)
+          if [ "${#apks[@]}" -ne 1 ]; then
+            echo 'Expected exactly one unsigned APK' >&2
+            exit 1
+          fi
+          tools_dir="$RUNNER_TEMP/android-tools/android-16"
+          if [ -n "${JAVA_HOME_17_X64:-}" ]; then
+            export JAVA_HOME="$JAVA_HOME_17_X64"
+            export PATH="$JAVA_HOME/bin:$PATH"
+          fi
+          version=$("$tools_dir/aapt2" dump badging "${apks[0]}" | sed -n "s/^package: .* versionName='\([^']*\)'.*/\1/p")
+          if [[ ! "$version" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
+            echo 'Expected a numeric release version in the APK manifest' >&2
+            exit 1
+          fi
+          mkdir -p signed
+          output="signed/almosheqhBlog-$version.apk"
+          "$tools_dir/zipalign" -P 16 -f 4 "${apks[0]}" "$key_dir/aligned.apk"
+          "$tools_dir/apksigner" sign --ks "$key_dir/release.p12" \
+            --ks-type PKCS12 --ks-key-alias almosheqh-blog \
+            --ks-pass env:ANDROID_KEYSTORE_PASSWORD \
+            --out "$output" "$key_dir/aligned.apk"
+          unset ANDROID_KEYSTORE_PASSWORD
+          "$tools_dir/zipalign" -c -P 16 4 "$output"
+          certs=$("$tools_dir/apksigner" verify --print-certs "$output")
+          signer=$(sed -n 's/^Signer #1 certificate SHA-256 digest: //p' <<< "$certs")
+          if [ "$signer" != "$EXPECTED_SIGNER_SHA256" ]; then
+            echo 'The APK signer does not match the expected release certificate' >&2
+            exit 1
+          fi
+          printf 'Verified signer SHA-256: %s\n' "$signer"
+      - name: Upload verified signed APK
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: almosheqhBlog-release-signed
+          path: signed/*.apk
           if-no-files-found: error
           retention-days: 30
